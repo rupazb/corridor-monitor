@@ -1,0 +1,6 @@
+# One row per stretch and report. Lines starting with # are ignored.
+# stage: any of  clearing / grubbing  |  earthwork / embankment / subgrade / GSB / WMM  |  surfaced / DBM / BC / PQC / completed
+# report_date: the date the progress was reported (YYYY-MM-DD). km are chainages in the same system as the app.
+from_km,to_km,stage,report_date
+0,5,surfaced,2025-03-31
+5,12,earthwork,2025-03-31
