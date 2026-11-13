@@ -3,6 +3,6 @@
 //               Leave empty to hide the sign-in; the Earth Engine script + Load export route still works.
 //   eeProject:  default Google Cloud project registered for Earth Engine (each user can change it in the sidebar).
 window.CM_CONFIG = {
-  eeClientId: "",
-  eeProject: ""
+  eeClientId: "1093525588705-gfhtj844v76li7lk7ctu6664ag205ika.apps.googleusercontent.com",
+  eeProject: "myproject-490010"
 };
