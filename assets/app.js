@@ -48,6 +48,7 @@ function showEngine(m) {
   const pill = { starting: "p-info", loading: "p-info", ready1: "p-warn", ready2: "p-ok", error: "p-bad" }[m.stage] || "p-info";
   const word = { starting: "loading", loading: "loading", ready1: "loading", ready2: "ready", error: "error" }[m.stage] || m.stage;
   $("engState").innerHTML = `<span class="pill ${pill}" title="${esc(m.msg)}">${word}</span>`;
+  if (m.stage === "error") { console.error("Corridor Monitor engine:", m.msg); $("engState").title = m.msg; }
 }
 
 // ---------------------------------------------------------------- Earth Engine

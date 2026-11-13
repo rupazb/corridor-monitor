@@ -1,6 +1,7 @@
 // Corridor Monitor: ALGEL-C engine in a web worker (Python via Pyodide). Nothing leaves the browser.
 const PYODIDE_VERSIONS = ["314.0.7", "0.29.5"];
-const ENGINE_FILES = ["engine/__init__.py", "engine/alignment.py", "engine/imagery.py", "engine/algelc.py",
+// (no file starting with "_" is fetched: GitHub Pages hides such files unless .nojekyll is present)
+const ENGINE_FILES = ["engine/alignment.py", "engine/imagery.py", "engine/algelc.py",
                       "engine/report.py", "web_api.py"];
 const BASE = new URL("./", self.location);
 let py = null, api = null, ver = null, stage2 = null;
@@ -18,6 +19,7 @@ async function boot() {
   await py.loadPackage(["numpy", "pandas"]);
   py.FS.mkdirTree("/home/pyodide/cm/engine");
   py.FS.mkdirTree("/home/pyodide/in");
+  py.FS.writeFile("/home/pyodide/cm/engine/__init__.py", "");
   for (const f of ENGINE_FILES) {
     const r = await fetch(new URL("py/" + f, BASE), { cache: "no-cache" });
     if (!r.ok) throw new Error("missing py/" + f);
