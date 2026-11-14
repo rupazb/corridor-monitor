@@ -1,27 +1,105 @@
-// Earth Engine in the browser: sign-in and the monthly Sentinel-2 table for the app's 100 m segments.
+// Earth Engine in the browser: Google sign-in and the monthly Sentinel-2 table for the app's 100 m segments.
 // Same recipe as the Code Editor export (py/engine/imagery.py, gee_script) used for the thesis runs.
-/* global ee */
+// Sign-in uses Google Identity Services directly: browsers block a Google window that opens without a click,
+// so the app asks first and the click on "Sign in with Google" opens it.
+/* global ee, google */
 const RAW = ["B2", "B3", "B4", "B8", "B11", "B12"];
 export const COLS = ["line", "ch_km", "month", "zone", "n_obs", "NDVI", "UI", "BSI", "MNDWI", "VIS", "SWIRB"];
-let state = "off", onState = () => {}, project = "";
+const EE_SCOPES = ["https://www.googleapis.com/auth/earthengine", "https://www.googleapis.com/auth/cloud-platform"];
+const TOKEN = "cm_ee_token", WHO = "cm_ee_account";
+let state = "off", onState = () => {}, onExpired = () => {};
+let clientId = "", project = "", initedProject = null, tokenClient = null, account = "", waiting = [];
 
-export function eeState() { return state; }
+const put = (s, k, v) => { try { v == null ? s.removeItem(k) : s.setItem(k, v); } catch (e) { /* storage blocked */ } };
+const get = (s, k) => { try { return s.getItem(k); } catch (e) { return null; } };
+export const eeState = () => state;
+export const eeAccount = () => account;
+export const eeProject = () => project;
 function set(s, msg) { state = s; onState(s, msg || ""); }
 
-function initialize() {
-  ee.initialize(null, null, () => set("ready"), (e) => set("error", String(e)), null, project || null);
+function loadGis() {
+  return new Promise((ok, no) => {
+    if (window.google && google.accounts && google.accounts.oauth2) { ok(); return; }
+    const el = document.createElement("script");
+    el.src = "https://accounts.google.com/gsi/client"; el.async = true;
+    el.onload = () => ok();
+    el.onerror = () => no(new Error("Google sign-in could not be loaded (is accounts.google.com blocked?)"));
+    document.head.appendChild(el);
+  });
 }
 
-export function eeSetup(clientId, proj, cb) {
-  onState = cb; project = proj;
+// cfg: {clientId, project, onState(state, msg), onExpired()}
+export async function eeSetup(cfg) {
+  clientId = cfg.clientId || ""; project = cfg.project || "";
+  onState = cfg.onState || onState; onExpired = cfg.onExpired || onExpired;
+  account = get(localStorage, WHO) || "";
   if (!clientId || !window.ee) { set("off"); return; }
-  set("checking");
-  ee.data.authenticateViaOauth(clientId, initialize, (e) => set("error", String(e)), null, () => set("signin"));
+  set("checking", "Loading Google sign-in");
+  try { await loadGis(); } catch (e) { set("error", e.message); return; }
+  tokenClient = google.accounts.oauth2.initTokenClient({
+    client_id: clientId, scope: EE_SCOPES.concat("email").join(" "), callback: onToken, error_callback: onTokenError,
+  });
+  // Earth Engine asks for a new token shortly before the old one runs out (about an hour): ask the user again.
+  ee.data.setAuthTokenRefresher((params, cb) => {
+    waiting.push(cb); put(sessionStorage, TOKEN, null);
+    set("signin", "Your Google session has expired.");
+    onExpired();
+  });
+  let saved = null;
+  try { saved = JSON.parse(get(sessionStorage, TOKEN) || "null"); } catch (e) { saved = null; }
+  if (saved && saved.exp - Date.now() > 5 * 60e3) useToken(saved.t, Math.round((saved.exp - Date.now()) / 1000));
+  else set("signin");
 }
-export function eeSignIn(proj) {
+
+// Must run inside the click handler, so the browser lets the Google window open.
+export function eeSignIn(proj, { switchAccount = false } = {}) {
   project = proj;
-  if (state === "ready") { set("checking"); ee.reset(); }
-  ee.data.authenticateViaPopup(initialize, (e) => set("error", String(e)));
+  if (!tokenClient) { set("error", "Google sign-in is still loading. Try again in a moment."); return; }
+  set("checking", "Waiting for the Google window");
+  tokenClient.requestAccessToken(switchAccount ? { prompt: "select_account" }
+    : account ? { prompt: "", login_hint: account } : {});
+}
+
+function stillSignedIn() { return initedProject !== null && !!ee.data.getAuthToken(); }
+function onTokenError(e) {
+  const msg = {
+    popup_failed_to_open: "The browser blocked the Google window. Allow pop-ups for this site, then try again.",
+    popup_closed: "The Google window was closed before sign-in finished.",
+  }[e && e.type] || "Google sign-in failed" + (e && e.message ? ": " + e.message : ".");
+  set(stillSignedIn() ? "ready" : "signin", msg);
+}
+function onToken(r) {
+  if (!r || r.error) { set(stillSignedIn() ? "ready" : "signin", (r && (r.error_description || r.error)) || "Google sign-in failed."); return; }
+  if (!google.accounts.oauth2.hasGrantedAllScopes(r, EE_SCOPES[0])) {
+    set("signin", "Earth Engine access was not allowed. Sign in again and allow Earth Engine."); return;
+  }
+  const secs = Number(r.expires_in) || 3599;
+  put(sessionStorage, TOKEN, JSON.stringify({ t: r.access_token, exp: Date.now() + secs * 1000 }));
+  useToken(r.access_token, secs);
+  fetch("https://www.googleapis.com/oauth2/v3/userinfo", { headers: { Authorization: "Bearer " + r.access_token } })
+    .then((x) => (x.ok ? x.json() : null))
+    .then((u) => { if (u && u.email) { account = u.email; put(localStorage, WHO, account); onState(state, ""); } })
+    .catch(() => {});
+}
+function useToken(t, secs) {
+  const resume = waiting; waiting = [];
+  const tok = { access_token: t, token_type: "Bearer", expires_in: secs };
+  const give = () => ee.data.setAuthToken(clientId, "Bearer", t, secs, EE_SCOPES, null, false, true);
+  if (initedProject !== null && initedProject === project) {        // same session: keep any running work going
+    give(); resume.forEach((cb) => cb(tok)); set("ready"); return;
+  }
+  if (initedProject !== null) ee.reset();                            // other project
+  give();
+  set("checking", "Connecting to Earth Engine");
+  ee.initialize(null, null,
+    () => { initedProject = project; set("ready"); resume.forEach((cb) => cb(tok)); },
+    (e) => {
+      initedProject = null; put(sessionStorage, TOKEN, null);
+      const m = String(e && e.message ? e.message : e);
+      set("error", /not.*regist|not signed up/i.test(m) ? `Project "${project}" is not registered for Earth Engine.`
+        : /permission|denied|403/i.test(m) ? `This account cannot use project "${project}". Check the project ID.` : m);
+    },
+    null, project || null);
 }
 
 function indices(r) {

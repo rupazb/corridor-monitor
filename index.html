@@ -22,7 +22,7 @@
   <div class="side-sec" id="eeCard">
     <span class="k">Earth Engine</span>
     <span id="eeState"></span>
-    <input type="text" id="eeProject" placeholder="Cloud project ID" aria-label="Earth Engine Cloud project ID">
+    <span class="who small muted" id="eeWho"></span>
     <button class="btn" id="eeBtn">Sign in with Google</button>
   </div>
   <div class="side-sec engine"><span class="k">Engine</span><span id="engState"></span></div>
@@ -108,6 +108,18 @@
 </div>
 </main>
 </div>
+<dialog id="eeDlg" aria-labelledby="eeDlgTitle">
+  <div class="dlg">
+    <h2 id="eeDlgTitle">Sign in to Earth Engine</h2>
+    <p class="small muted" id="eeDlgSub"></p>
+    <label class="f">Cloud project<input type="text" id="eeDlgProj" placeholder="registered for Earth Engine" autocomplete="off" spellcheck="false"></label>
+    <div id="eeDlgNote"></div>
+    <div class="row">
+      <button class="btn primary" id="eeDlgGo">Sign in with Google</button>
+      <button class="btn" id="eeDlgSkip">Not now</button>
+    </div>
+  </div>
+</dialog>
 <script src="config.js"></script>
 <script src="assets/leaflet/leaflet.js"></script>
 <script src="assets/ee/ee_api_js.js"></script>

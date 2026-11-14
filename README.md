@@ -18,7 +18,7 @@ change detection* (Rupaz Bhadra, RCGSIDM, IIT Kharagpur; guide Prof. Bharath H A
   - **Update** fetches only the months added since the last run, then re-runs the analysis.
 - **Satellite data** are monthly Sentinel-2 medians per 100 m segment, for the corridor (±30 m) and a background
   ring (150-400 m). They come from one of three places:
-  1. **Earth Engine, live.** Sign in with Google in the sidebar. The browser runs the same recipe as the thesis
+  1. **Earth Engine, live.** Sign in with Google when the site asks. The browser runs the same recipe as the thesis
      exports, using your Earth Engine account and Cloud project.
   2. **Earth Engine script + Load export.** The app writes a Code Editor script for the alignment. Run it at
      code.earthengine.google.com and load the CSV it exports.
@@ -55,8 +55,10 @@ change detection* (Rupaz Bhadra, RCGSIDM, IIT Kharagpur; guide Prof. Bharath H A
    - application type *Web application*;
    - under *Authorised JavaScript origins*, add `https://<user>.github.io` and, for local tests, `http://localhost:8000`.
 4. Put the client ID in `config.js` (`eeClientId`). Optionally set `eeProject`, the default Cloud project ID.
-5. Each user signs in with their own Google account. The Cloud project ID entered in the sidebar must be registered
-   for Earth Engine, and the user must have access to it.
+5. Each user signs in with their own Google account. The site asks for this when it opens, and again when an analysis
+   needs satellite data or the session (about an hour) runs out. One click on **Sign in with Google** opens Google's
+   window; browsers block that window unless it comes from a click. The Cloud project ID entered there must be
+   registered for Earth Engine, and the user must have access to it.
 
 Without a client ID the sign-in is hidden, and the Earth Engine script + Load export route still works.
 

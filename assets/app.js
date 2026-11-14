@@ -1,5 +1,5 @@
 // Corridor Monitor v2: any highway project. Projects and satellite tables are kept in this browser (IndexedDB).
-import { eeSetup, eeSignIn, eeState, fetchMonths } from "./ee.js";
+import { eeSetup, eeSignIn, eeState, eeAccount, eeProject, fetchMonths } from "./ee.js";
 /* global L */
 
 const CFG = Object.assign({ eeClientId: "", eeProject: "" }, window.CM_CONFIG || {});
@@ -51,24 +51,73 @@ function showEngine(m) {
   if (m.stage === "error") { console.error("Corridor Monitor engine:", m.msg); $("engState").title = m.msg; }
 }
 
-// ---------------------------------------------------------------- Earth Engine
+// ---------------------------------------------------------------- Earth Engine (Google sign-in)
+// The app asks for sign-in when the page opens, when an analysis needs satellite data, and when the session expires.
+let eeProj = "";
+try { eeProj = localStorage.getItem("cm_ee_project") || ""; } catch (e) { /* storage blocked */ }
+eeProj = eeProj || CFG.eeProject;
+const LATER = "cm_ee_later";
+const later = () => { try { return sessionStorage.getItem(LATER) === "1"; } catch (e) { return false; } };
+const ASK = {
+  open: ["Sign in to Earth Engine", "Satellite data is fetched with your Google account."],
+  needed: ["Sign in to fetch satellite data", ""],
+  expired: ["Sign in again", "Your Google session has expired."],
+  switch: ["Switch account", ""],
+};
+let askDone = null, askP = null, eeFirst = true;
 function showEE(s, msg) {
   const map = { off: ["p-plain", "off"], checking: ["p-info", "connecting"], signin: ["p-warn", "signed out"], ready: ["p-ok", "connected"], error: ["p-bad", "error"] };
   const [cls, word] = map[s] || ["p-info", s];
   $("eeState").innerHTML = `<span class="pill ${cls}" title="${esc(msg)}">${word}</span>`;
+  $("eeWho").innerHTML = s === "ready" ? [eeAccount(), eeProject()].filter(Boolean).map(esc).join("<br>") : "";
   $("eeBtn").textContent = s === "ready" ? "Switch account" : "Sign in with Google";
+  if (s !== "checking") eeFirst = eeFirst && !$("eeDlg").open && s !== "ready";
+  if ($("eeDlg").open) {
+    if (s === "ready") { closeAsk(true); return; }
+    $("eeDlgGo").disabled = s === "checking";
+    if (msg) note($("eeDlgNote"), { error: "bad", checking: "info" }[s] || "warn", esc(msg)); else $("eeDlgNote").innerHTML = "";
+  }
+  if (eeFirst && s !== "checking") {                    // first answer after the page opens
+    eeFirst = false;
+    if ((s === "signin" || s === "error") && !later()) askSignIn("open", "", s === "error" ? msg : "");
+  }
 }
-let eeProj = "";
-try { eeProj = localStorage.getItem("cm_ee_project") || ""; } catch (e) { /* storage blocked */ }
-eeProj = eeProj || CFG.eeProject;
-$("eeProject").value = eeProj;
-if (!CFG.eeClientId) $("eeCard").classList.add("hidden");
-eeSetup(CFG.eeClientId, eeProj, showEE);
-$("eeBtn").onclick = () => {
-  eeProj = $("eeProject").value.trim();
-  try { localStorage.setItem("cm_ee_project", eeProj); } catch (e) { /* ignore */ }
-  eeSignIn(eeProj);
+// Opens the sign-in dialog; resolves true once Earth Engine is connected, false if the user chooses "Not now".
+function askSignIn(kind, sub, msg) {
+  if (!CFG.eeClientId) return Promise.resolve(false);
+  const [title, line] = ASK[kind] || ASK.open;
+  $("eeDlg").dataset.kind = kind;
+  $("eeDlgTitle").textContent = title;
+  $("eeDlgSub").textContent = sub || line;
+  $("eeDlgProj").value = eeProj;
+  $("eeDlgGo").disabled = eeState() === "checking";
+  if (msg) note($("eeDlgNote"), "bad", esc(msg)); else $("eeDlgNote").innerHTML = "";
+  if (!$("eeDlg").open) $("eeDlg").showModal();
+  (eeProj ? $("eeDlgGo") : $("eeDlgProj")).focus();
+  if (!askP) askP = new Promise((ok) => { askDone = ok; });
+  return askP;
+}
+function closeAsk(ok) {
+  if ($("eeDlg").open) $("eeDlg").close();
+  const done = askDone; askP = askDone = null;
+  if (done) done(ok);
+}
+$("eeDlgGo").onclick = () => {
+  const p = $("eeDlgProj").value.trim();
+  if (!p) { note($("eeDlgNote"), "warn", "Enter the Cloud project ID registered for Earth Engine."); $("eeDlgProj").focus(); return; }
+  eeProj = p;
+  try { localStorage.setItem("cm_ee_project", p); sessionStorage.removeItem(LATER); } catch (e) { /* ignore */ }
+  eeSignIn(p, { switchAccount: $("eeDlg").dataset.kind === "switch" });
 };
+$("eeDlgProj").onkeydown = (e) => { if (e.key === "Enter") $("eeDlgGo").click(); };
+$("eeDlgSkip").onclick = () => {
+  try { sessionStorage.setItem(LATER, "1"); } catch (e) { /* ignore */ }
+  closeAsk(false);
+};
+$("eeDlg").addEventListener("cancel", (e) => { e.preventDefault(); $("eeDlgSkip").click(); });
+$("eeBtn").onclick = () => askSignIn(eeState() === "ready" ? "switch" : "open");
+if (!CFG.eeClientId) $("eeCard").classList.add("hidden");
+eeSetup({ clientId: CFG.eeClientId, project: eeProj, onState: showEE, onExpired: () => { if (busy) askSignIn("expired"); } });
 
 // ---------------------------------------------------------------- site cache (tables published with the site)
 let siteTables = {};
@@ -239,6 +288,12 @@ async function analyse(update) {
       months.forEach((m) => have.add(m)); src.push("Earth Engine export"); exportsLoaded = null;
     }
     const missing = prep.months.filter((m) => !have.has(m));
+    if (missing.length && CFG.eeClientId && eeState() !== "ready" && (!have.size || !later())) {
+      $("runTitle").textContent = "Waiting for sign-in"; say("waiting for Google sign-in");
+      const n = missing.length;
+      if (await askSignIn("needed", `${n} month${n > 1 ? "s" : ""} of Sentinel-2 data to fetch for this project.`)) say("signed in");
+      $("runTitle").textContent = "Working";
+    }
     if (missing.length && eeState() === "ready") {
       say(`Sentinel-2: ${missing.length} months to fetch`);
       const csv = await fetchMonths(prep, missing, { progress: (f) => bar(0.05 + 0.6 * f), log: say });
@@ -248,6 +303,12 @@ async function analyse(update) {
       missing.forEach((m) => have.add(m)); src.push("Earth Engine");
     } else if (missing.length && !have.size) {
       $("runTitle").textContent = "No satellite data";
+      const s1 = await sha1(aln.bytes);
+      const known = Object.values(siteTables).find((t) => t.alignment_sha1 === s1);
+      if (known) {
+        const o = known.options;
+        say(`Stored data for this file needs: From km ${o.from_km ?? 0}, To km ${o.to_km ?? "end"}, chainage at start ${o.ch0 ?? o.from_km ?? 0}.`);
+      }
       say(CFG.eeClientId ? "Sign in to Earth Engine, or use Earth Engine script + Load export." : "Use Earth Engine script + Load export.");
       return;
     } else if (missing.length) {
