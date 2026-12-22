@@ -2,7 +2,7 @@
 import { eeSetup, eeSignIn, eeState, eeAccount, eeProject, fetchMonths } from "./ee.js";
 /* global L */
 
-const APP_VERSION = "2.2.1";
+const APP_VERSION = "2.2.2";
 const CFG = Object.assign({ eeClientId: "", eeProject: "", osmStructures: true, radar: true }, window.CM_CONFIG || {});
 const PH = ["NO CHANGE", "CLEARED", "EARTHWORK", "SURFACED"];
 const PCOL = { "NO CHANGE": "#E6E4DD", RADAR: "#8E7CC3", CLEARED: "#E9C46A", EARTHWORK: "#C27C3E", SURFACED: "#192046" };
@@ -18,6 +18,17 @@ const note = (el, kind, html) => { el.innerHTML = `<div class="note ${kind}">${h
 const notes = (items) => items.map(([k, h]) => `<div class="note ${k}">${h}</div>`).join("");
 const today = () => new Date().toISOString().slice(0, 10);
 const isV2 = (r) => !!(r && r.engine_version && +String(r.engine_version).split(".")[0] >= 2);
+
+// a yes / no question; closing it with Escape means no, like the first button
+function ask(title, html, no, yes) {
+  $("askTitle").textContent = title; $("askBody").innerHTML = html; $("askNo").textContent = no; $("askYes").textContent = yes;
+  $("askDlg").showModal(); $("askNo").focus();
+  return new Promise((ok) => {
+    const done = (v) => { ok(v); $("askDlg").close(); };
+    $("askNo").onclick = () => done(false); $("askYes").onclick = () => done(true);
+    $("askDlg").onclose = () => ok(false);
+  });
+}
 
 // ---------------------------------------------------------------- storage (IndexedDB)
 const DB_VERSION = 2;
@@ -203,7 +214,7 @@ function resetView() {
 function newProject() {
   cur = null; aln = null; rep = null; exportsLoaded = null; prepId = null; prep = null; demoLoaded = false;
   $("title").textContent = "New project"; $("subTitle").textContent = ""; $("projActions").classList.add("hidden");
-  $("pName").value = ""; writeOpts({}); $("baseEnd").value = 2021; $("pkgs").value = ""; $("repFile").value = "";
+  $("pName").value = ""; writeOpts({}); $("baseEnd").value = 2021; $("pkgs").value = ""; $("repFile").value = ""; $("alnFile").value = "";
   $("dropTitle").textContent = "Alignment"; $("dropSub").textContent = "GeoJSON · KML / KMZ · zipped shapefile (the road centreline, longitude / latitude)";
   $("setupCard").classList.remove("hidden"); $("mapCard").classList.add("hidden"); $("demoRow").classList.remove("hidden");
   ["runBtn", "scriptBtn"].forEach((i) => ($(i).disabled = true)); $("expLbl").classList.add("disabled");
@@ -243,8 +254,24 @@ $("updBtn").onclick = async () => {
 $("delBtn").onclick = async () => {
   if (!cur) return;
   if ($("delBtn").textContent !== "Confirm delete") { $("delBtn").textContent = "Confirm delete"; setTimeout(() => { $("delBtn").textContent = "Delete"; }, 4000); return; }
-  await idbDel("projects", cur.id); newProject();
+  const gone = cur;
+  await idbDel("projects", gone.id); newProject();
+  try { await offerClearTable(gone); } catch (e) { alertNote("The saved satellite data could not be cleared: " + e.message); }
 };
+// The satellite table is kept apart from the project (another project on the same road can share it), so ask before clearing it
+async function offerClearTable(p) {
+  const t = p.key ? await idbGet("tables", p.key) : null;
+  if (!t || (await idbAll("projects")).some((q) => q.key === p.key)) return;
+  if (t.parts.length) {
+    const months = new Set(t.parts.flatMap((q) => q.months)).size, mb = t.parts.reduce((a, q) => a + q.gz.length, 0) / 1e6;
+    const yes = await ask("Clear its satellite data too?",
+      `<p><b>${esc(p.name)}</b> is deleted. The satellite data saved for its road is still in this browser: ${months} month${months === 1 ? "" : "s"}, ${mb < 0.1 ? "under 0.1" : mb.toFixed(1)} MB. No other project uses it.</p>
+      <p><b>Keep it</b> if you may analyse this road again: it will not have to be fetched again.</p>
+      <p><b>Clear it</b> if you are done with this road, or if a wrong file was loaded. This cannot be undone.</p>`, "Keep it", "Clear it");
+    if (!yes) return;
+  }   // no satellite data in it, only the OpenStreetMap answer: cleared without asking, it takes seconds to fetch again
+  await idbDel("tables", p.key); keepStorage();
+}
 
 // ---------------------------------------------------------------- export / import a project (one file)
 $("expBtn").onclick = async () => {
@@ -390,19 +417,26 @@ async function analyse(update) {
       await idbPut("tables", local);
     };
     if (exportsLoaded) {
-      const info = await call("months", { tables: exportsLoaded.map((t) => ({ name: t.name, bytes: t.bytes.slice(0) })) });
+      const files = exportsLoaded; exportsLoaded = null;       // a refused file must not come back at the next Analyse
+      const info = await call("months", { tables: files.map((t) => ({ name: t.name, bytes: t.bytes.slice(0) })) });
       const keys = info.keys || [];
       if (keys.length && !(keys.length === 1 && keys[0] === prep.key)) throw new Error(`this export was made for a different alignment or options (project key ${keys.join(", ")}; this project ${prep.key}). Load the export made for this project.`);
-      if (!keys.length) say("note: this export has no project key (made with an older script). Make sure it was made for this alignment and these options.");
-      for (const t of exportsLoaded) {
+      const noKey = files.map((t, i) => ({ name: t.name, ...info.files[i] })).filter((f) => !f.has_key);
+      if (noKey.length) {
+        $("runTitle").textContent = "Waiting for your answer";
+        if (!(await confirmNoKey(noKey, name))) throw new Error("The export was not loaded and nothing was saved.");
+        $("runTitle").textContent = "Working"; say(`loaded without a project key, confirmed by you: ${noKey.map((f) => f.name).join(", ")}`);
+      }
+      for (const [i, t] of files.entries()) {
         const gz = t.name.endsWith(".gz") ? new Uint8Array(t.bytes) : await gzip(new TextDecoder().decode(t.bytes));
         const kind = await csvKind(gz);
         (kind === "radar" ? radarTables : tables).push({ name: `export_${kind}.csv.gz`, bytes: gz.buffer.slice(0) });
         await addPart(gz, kind === "radar" ? info.radar_months || [] : kind === "screen" ? info.screen_months || [] : info.months,
-          { radar: "Earth Engine export (radar)", screen: "Earth Engine export (SR 2019, water screen)", optical: "Earth Engine export" }[kind], kind === "radar", kind === "screen");
+          { radar: "Earth Engine export (radar)", screen: "Earth Engine export (SR 2019, water screen)", optical: "Earth Engine export" }[kind] +
+            (info.files[i].has_key ? "" : " (no project key, confirmed by the user)"), kind === "radar", kind === "screen");
       }
       info.months.forEach((m) => have.add(m)); (info.radar_months || []).forEach((m) => haveR.add(m)); (info.screen_months || []).forEach((m) => haveS.add(m));
-      if (info.months.length) src.push("Earth Engine export"); exportsLoaded = null;
+      if (info.months.length) src.push(noKey.length ? "Earth Engine export (no project key, confirmed by the user)" : "Earth Engine export");
     }
     let missing = prep.months.filter((m) => !have.has(m));
     if (missing.length && have.size && (demoLoaded && !update || eeState() === "error" || !CFG.eeClientId)) {
@@ -500,6 +534,27 @@ async function analyse(update) {
   } finally {
     clearInterval(tick); setBusy(false); $("runPct").textContent = Math.round((Date.now() - t0) / 1000) + " s";
   }
+}
+
+// An export without a project key can only be matched by km number, and another road can have the same km numbers.
+// So: refuse it when no km number fits, otherwise show what is in it and ask. Nothing is saved before the answer.
+async function confirmNoKey(files, project) {
+  const here = {}; let n = 0;
+  Object.entries(prep.lines).forEach(([ln, b]) => { here[ln] = new Set(b.map(([c]) => c.toFixed(3))); n += b.length; });
+  const kms = (a) => `km ${(+Math.min(...a).toFixed(1))}-${(+(Math.max(...a) + 0.1).toFixed(1))}`;
+  const mine = kms(prep.lines.road.map(([c]) => c));
+  const rows = files.map((f) => {
+    const seg = Object.entries(f.segments), fit = seg.reduce((a, [ln, c]) => a + c.filter((x) => here[ln] && here[ln].has(x.toFixed(3))).length, 0);
+    const range = seg.length ? kms(seg.flatMap(([, c]) => [c[0], c[c.length - 1]])) : "no segments";
+    if (!fit) throw new Error(`${f.name} has no project key, and its km numbers (${range}) do not fit this project (${mine}). It was not loaded and nothing was saved.`);
+    return `<p><b>${esc(f.name)}</b>: ${range}. It covers ${fit} of the ${n} segments of this project (road and control lines).</p>`;
+  });
+  return ask(files.length > 1 ? "Are these files for this road?" : "Is this file for this road?",
+    `<p>The app cannot check which road ${files.length > 1 ? "these files were" : "this file was"} made for, because there is no project key inside. Files from older Earth Engine scripts have none.</p>
+    ${rows.join("")}
+    <p>This project: <b>${esc(project)}</b>, ${mine}.</p>
+    <div class="note warn">Matching km numbers do not prove it is the same road. Data from another road would give wrong results. Say yes only if you know the export was made for this alignment, direction, control-line distance and image type.</div>`,
+    "Do not load", "Yes, it is for this road");
 }
 
 // which table a file is, from its header: Sentinel-1 radar, the 2019 surface-reflectance screen table, or the main optical one

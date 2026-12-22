@@ -121,6 +121,79 @@ const idbTable = (p, key) => p.evaluate((key) => new Promise((ok) => {
   ok("radar part and OpenStreetMap answer saved with the table", t5 && t5.radarParts >= 1 && t5.osm, JSON.stringify(t5));
   await p.screenshot({ path: path.join(OUT, "ui_bridges_radar.png"), fullPage: true });
 
+  // 5b. exports without a project key: the file is the NH-130CD table, the project is another road
+  const store = () => p.evaluate(() => new Promise((ok) => {
+    const r = indexedDB.open("corridor-monitor");
+    r.onsuccess = () => {
+      const t = r.result.transaction(["tables", "projects"]), a = t.objectStore("tables").getAll(), c = t.objectStore("projects").getAll();
+      t.oncomplete = () => { r.result.close(); ok({ tables: Object.fromEntries(a.result.map((x) => [x.key, x.parts.map((q) => q.source)])), projects: c.result.map((x) => ({ id: x.id, name: x.name, key: x.key })) }); };
+    };
+  }));
+  const asked = () => p.evaluate(() => document.getElementById("askDlg").open);
+  const settled = async () => {                                         // until the run has ended or the app asks something
+    await p.waitForFunction(() => {
+      if (document.getElementById("eeDlg").open) document.getElementById("eeDlgSkip").click();
+      return document.getElementById("askDlg").open || (["Done", "Stopped"].includes(document.querySelector("#runTitle").textContent) && !document.getElementById("newBtn").disabled);
+    }, null, { timeout: 120000 });
+    return p.textContent("#runTitle");
+  };
+  const start = async (go) => { await p.evaluate(() => { document.querySelector("#runTitle").textContent = ""; }); await go(); return settled(); };
+  const load = (file) => start(() => p.setInputFiles("#expFile", file));
+  const otherRoad = async (ch0) => {
+    await upload("other_road.geojson", fc([{ type: "LineString", coordinates: line(77.5, 12.9, 20) }]));
+    await p.evaluate(() => { document.querySelector("#setupCard details").open = true; });
+    await p.fill("#ch0", String(ch0)); await p.press("#ch0", "Tab");
+    await p.waitForFunction((c) => document.querySelector("#prepChips").textContent.includes(`chainage ${c}-`), ch0, { timeout: 20000 });
+  };
+  const table = fs.readFileSync(path.join(__dirname, "..", "data", "2b5039aefcedc60a.csv.gz"));
+  const rows = require("zlib").gunzipSync(table).toString().trim().split("\n");
+  const noKey = { name: "nh130cd_old.csv.gz", mimeType: "application/gzip", buffer: table };
+  const withKey = (k) => ({ name: "with_key.csv", mimeType: "text/csv", buffer: Buffer.from(rows.map((r, i) => r + (i ? "," + k : ",key")).join("\n")) });
+  const before = JSON.stringify(await store()), unchanged = async () => JSON.stringify(await store()) === before;
+
+  await otherRoad(0);
+  let title = await load(noKey), logB = await p.textContent("#runLog");
+  ok("no key and other km numbers: refused, nothing saved", title === "Stopped" && !(await asked()) && /do not fit this project \(km 0-20\)/.test(logB) && (await unchanged()), logB.slice(0, 180));
+  await otherRoad(40);
+  await load(noKey);
+  const askB = (await p.textContent("#askDlg")).replace(/\s+/g, " ");
+  ok("no key but the same km numbers: the app asks before saving", (await asked()) && /nh130cd_old\.csv\.gz: km 40-60\. It covers \d+ of the \d+ segments/.test(askB) && (await unchanged()), askB.slice(0, 260));
+  await p.screenshot({ path: path.join(OUT, "ui_ask_no_key.png") });
+  await p.click("#askNo"); title = await settled();
+  ok("answer no: nothing saved", title === "Stopped" && (await unchanged()), (await p.textContent("#runLog")).slice(-70));
+  await load(noKey); await p.keyboard.press("Escape"); title = await settled();
+  ok("Escape means no", title === "Stopped" && (await unchanged()));
+  await load([withKey("0000000000000000")]);
+  ok("key of another project: refused", !(await asked()) && /different alignment/.test(await p.textContent("#runLog")) && (await unchanged()));
+  await load(noKey); await p.click("#askYes"); title = await settled();
+  const other = (await store()).projects.find((x) => x.name === "other road"), parts = async () => (await store()).tables[other.key];
+  ok("answer yes: loaded and marked as confirmed by the user", title === "Done" && !!other && (await parts()).join() === "Earth Engine export (no project key, confirmed by the user)", other && (await parts()).join());
+  await p.click("#editBtn"); await p.waitForFunction(() => document.querySelector("#prepChips").textContent.includes("chainage 40-"), null, { timeout: 20000 });
+  title = await load(withKey(other.key));
+  ok("this project's own key: loaded without a question", title === "Done" && !(await asked()) && (await parts()).length === 2, title);
+
+  // 5c. deleting a project: clearing its satellite table is offered only when no other project uses it
+  const del = async (id) => {
+    await p.click(`#projList a[data-id="${id}"]`); await p.waitForSelector(`#projList a.on[data-id="${id}"]`);
+    await p.click("#delBtn"); await p.click("#delBtn"); await p.waitForSelector(`#projList a[data-id="${id}"]`, { state: "detached" }); await p.waitForTimeout(400);
+  };
+  await p.evaluate((id) => new Promise((ok) => {                        // a second project on the same road
+    const r = indexedDB.open("corridor-monitor");
+    r.onsuccess = () => { const t = r.result.transaction("projects", "readwrite"), o = t.objectStore("projects"), g = o.get(id); g.onsuccess = () => o.put({ ...g.result, id: "twin", name: "Twin" }); t.oncomplete = () => { r.result.close(); ok(); }; };
+  }), other.id);
+  await del(other.id);
+  ok("table used by another project: kept, no question", !(await asked()) && (await parts())?.length === 2);
+  await del("twin");
+  const askC = (await p.textContent("#askDlg")).replace(/\s+/g, " ");
+  ok("last project on the road: clearing its table is offered", (await asked()) && /93 months, \d+\.\d MB/.test(askC) && (await parts())?.length === 2, askC.slice(0, 200));
+  await p.screenshot({ path: path.join(OUT, "ui_ask_clear.png") });
+  await p.click("#askNo"); await p.waitForTimeout(300);
+  ok("Keep it: the table stays", (await parts())?.length === 2);
+  await otherRoad(40); title = await start(() => p.click("#runBtn"));
+  ok("a kept table is used again for the same road", title === "Done" && !(await asked()), title);
+  await del((await store()).projects.find((x) => x.key === other.key).id); await p.click("#askYes"); await p.waitForTimeout(300);
+  ok("Clear it: only that table is removed", (await parts()) === undefined && Object.keys((await store()).tables).length === Object.keys(JSON.parse(before).tables).length);
+
   // 5. a project saved by the old app still opens, with the re-run banner
   if (LEGACY) {
     const rec = JSON.parse(fs.readFileSync(LEGACY, "utf8"));

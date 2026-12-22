@@ -214,6 +214,25 @@ def test_export_for_another_project_is_refused(tmp_path):
         web_api.run(r["prep_id"], json.dumps({"base_end_year": 2021}), [str(p)], log=lambda m: None)
 
 
+def test_files_without_a_key_are_named(tmp_path):
+    """The app asks before it saves a file that has no project key, so the engine must say which files those are."""
+    df = pd.read_csv(TABLE); road = df[df["line"] == "road"]
+    paths = {n: str(tmp_path / n) for n in ("keyed.csv", "part_keyed.csv", "empty_key.csv", "old_road.csv", "s1.csv")}
+    road.assign(key="2b5039aefcedc60a").to_csv(paths["keyed.csv"], index=False)
+    road.assign(key=["2b5039aefcedc60a"] + [None] * (len(road) - 1)).to_csv(paths["part_keyed.csv"], index=False)
+    road.assign(key=None).to_csv(paths["empty_key.csv"], index=False)
+    road.assign(line="NH_ctrl_right").to_csv(paths["old_road.csv"], index=False)         # older exports: one file per line, own names
+    pd.DataFrame({"line": "road", "ch_km": [40.0, 40.1], "month": "2020-01", "zone": "corr", "n_obs": 3, "VV_lin": 0.1,
+                  "VH_lin": 0.02}).to_csv(paths["s1.csv"], index=False)
+    tm = json.loads(web_api.table_months([TABLE, *paths.values()]))
+    assert [f["has_key"] for f in tm["files"]] == [False, True, False, False, False, False]
+    assert tm["keys"] == ["2b5039aefcedc60a"]                          # one keyed file does not vouch for the others
+    assert set(tm["files"][0]["segments"]) == {"road", "ctrlL", "ctrlR"}
+    ch = tm["files"][1]["segments"]["road"]
+    assert len(ch) == 200 and ch[0] == 40.0 and ch[-1] == 59.9
+    assert list(tm["files"][4]["segments"]) == ["ctrlR"] and tm["files"][5]["segments"] == {"road": [40.0, 40.1]}
+
+
 def test_export_script_carries_the_key():
     r = json.loads(web_api.prepare(ALN, os.path.basename(ALN), json.dumps(OPTS)))
     js = web_api.gee_script(r["prep_id"], "t")

@@ -2,7 +2,7 @@
 Browser entry points for Corridor Monitor (Pyodide). Same ALGEL-C engine as the thesis code:
 alignment -> 100 m segments + control lines -> monthly Sentinel-2 table -> ALGEL-C -> result.
 """
-import base64, json, uuid
+import base64, io, json, uuid
 
 import pandas as pd
 
@@ -64,8 +64,20 @@ def _keys(df):
     return set(df["key"].dropna().astype(str)) - {"", "nan"} if "key" in df.columns else set()
 
 
+def _file_segments(path):
+    """Whether every row of a table file carries a project key, and the segments in it: {line: [km, ...]}. A file without
+    keys can only be matched by km number, which another road can share, so the app asks before it saves one."""
+    from engine import imagery
+    df = pd.read_csv(io.BytesIO(open(path, "rb").read()), compression="gzip" if path.lower().endswith(".gz") else None,
+                     usecols=lambda c: c in ("line", "ch_km", "key"))
+    has_key = "key" in df.columns and not (df["key"].isna() | df["key"].astype(str).isin(["", "nan"])).any()
+    seg = pd.DataFrame({"line": df["line"].astype(str).map(imagery._role), "ch_km": df["ch_km"].astype(float).round(3)}).dropna()
+    return {"has_key": bool(has_key), "segments": {ln: sorted(g.unique().tolist()) for ln, g in seg.groupby("line")["ch_km"]}}
+
+
 def table_months(paths):
-    """Months present in table files (used to decide what still has to be fetched), and their project keys if any."""
+    """Months present in table files (used to decide what still has to be fetched), their project keys if any, and per file
+    (in the order given) whether it has a key and which segments it covers."""
     from engine import imagery
     opt, rad = _split(paths)
     out = {"months": [], "keys": [], "radar_months": []}
@@ -77,6 +89,7 @@ def table_months(paths):
     if rad:
         r = imagery.read_radar_csvs(rad)
         out["radar_months"] = sorted(r["month"].unique().tolist()); out["keys"] = sorted(set(out["keys"]) | _keys(r))
+    out["files"] = [_file_segments(p) for p in paths]              # after the reads above, which explain missing columns
     return json.dumps(out)
 
 

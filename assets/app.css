@@ -71,12 +71,13 @@ td.num,th.num{text-align:right;font-family:'Geist Mono',monospace;font-size:12.5
 .two{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px}
 #strip{overflow-x:auto}
 .who{padding:0 6px;overflow-wrap:anywhere;line-height:1.45}.who:empty{display:none}
-dialog#eeDlg{border:1px solid var(--line);border-radius:12px;padding:0;width:min(420px,calc(100vw - 32px));color:var(--txt);background:#fff;box-shadow:0 10px 30px rgba(0,0,0,.05)}
-dialog#eeDlg::backdrop{background:rgba(17,17,17,.30)}
+dialog{border:1px solid var(--line);border-radius:12px;padding:0;width:min(420px,calc(100vw - 32px));color:var(--txt);background:#fff;box-shadow:0 10px 30px rgba(0,0,0,.05)}
+dialog::backdrop{background:rgba(17,17,17,.30)}
 .dlg{padding:26px 26px 22px;display:flex;flex-direction:column;gap:14px}
 .dlg h2{margin:0;font-family:'Newsreader',Georgia,serif;font-weight:400;font-size:26px;line-height:1.15;letter-spacing:-.02em}
 .dlg p{margin:-6px 0 0}.dlg p:empty{display:none}
 #eeDlgNote:empty{display:none}
+#askBody{display:flex;flex-direction:column;gap:10px;font-size:13px;overflow-wrap:anywhere}#askBody p{margin:0}
 .hidden{display:none!important}
 .mono{font-family:'Geist Mono',monospace}
 svg text{font-family:'Geist',Arial,sans-serif}

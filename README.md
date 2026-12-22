@@ -38,6 +38,7 @@ change detection* (Rupaz Bhadra, RCGSIDM, IIT Kharagpur; guide Prof. Bharath H A
   - **Update** fetches only the months added since the last run, then re-runs the analysis.
   - **Export** saves a project, its satellite table and results as one `.cmproj.json` file; **Import project** opens it
     in any browser. Browsers can clear site data, so export projects you want to keep.
+  - **Delete** removes the project. If no other project uses its satellite table, the app asks whether to clear that too.
 - **Satellite data** are monthly Sentinel-2 medians per 100 m segment, for the corridor (±30 m) and a background
   ring (150-400 m).
   - **Images:** surface reflectance from 2019 by default. Under *Options*, *Images* you can choose top-of-atmosphere
@@ -55,7 +56,8 @@ change detection* (Rupaz Bhadra, RCGSIDM, IIT Kharagpur; guide Prof. Bharath H A
      - `_S1`, the radar table, if the road has bridges;
      - `_SR2019`, for a top-of-atmosphere project.
 
-     Each export carries a project key, and the app refuses an export made for a different alignment.
+     Each export carries a project key, and the app refuses an export made for a different alignment. Files from older
+     scripts have no key. For those the app shows the km range and asks before it saves anything.
   3. **Tables published with the site** in `data/`, added with `tools/add_table.py`. They are used automatically
      when the same alignment and options are uploaded.
 - **Analysis.** `worker.js` loads Python (Pyodide) and runs the engine in `py/engine` (numpy, pandas,
@@ -147,8 +149,8 @@ Without a client ID the sign-in is hidden, and the Earth Engine script + Load ex
 - **Interface:**
   1. `python tests/ui_server.py 8766` starts the site with the engine running natively.
   2. Then `node tests/ui_test.js http://127.0.0.1:8766 tests/out` (needs Playwright) clicks through the example,
-     export and import, bad inputs, top-of-atmosphere options, bridges and radar (OpenStreetMap answer mocked), an old
-     project, and a phone-width check.
+     export and import, bad inputs, top-of-atmosphere options, bridges and radar (OpenStreetMap answer mocked), exports
+     without a project key, deleting a project and its table, an old project, and a phone-width check.
 - **In a real browser:** `TESTING.md` lists the checks that need Pyodide and a Google sign-in.
 
 ## Folders

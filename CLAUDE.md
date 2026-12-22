@@ -29,9 +29,9 @@ is on `main` is what visitors get. `README.md` explains the method and the app, 
 ```
 run_local.bat                                   # Windows; or: python -m http.server 8000, then http://localhost:8000
 pip install numpy pandas scikit-learn pytest openpyxl
-python -m pytest tests -q                       # engine: 46 tests
+python -m pytest tests -q                       # engine: 47 tests
 python tests/ui_server.py 8766                  # in one terminal
-node tests/ui_test.js http://127.0.0.1:8766 tests/out   # in another; needs Playwright: 30 checks
+node tests/ui_test.js http://127.0.0.1:8766 tests/out   # in another; needs Playwright: 42 checks
 ```
 
 - The interface tests run the engine **natively**, not in Pyodide. Google sign-in, live Earth Engine, the live

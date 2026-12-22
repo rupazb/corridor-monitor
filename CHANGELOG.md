@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.2.2 (22 Dec 2026): safer satellite files
+
+The method does not change (engine 2.2.0).
+- **Exports without a project key.** Files from older Earth Engine scripts have no project key, so the app can only match
+  them by km number, and another road can have the same km numbers. Before, such a file was saved and used with only a
+  line in the log. Now the app shows what is in the file and asks if it is for this road. It is saved only after a yes, and
+  is marked "no project key, confirmed by the user". If no km number fits the project, the file is refused. Each file is
+  checked, so a file with a key does not vouch for one without.
+- **Deleting a project** offers to clear its saved satellite data too, when no other project uses it. Before, the data
+  stayed in the browser and could not be removed from the app.
+- A refused export is forgotten. Before, the next *Analyse* tried the same file again.
+- After *New project*, the same alignment file can be picked again. Before, nothing happened.
+- Tables published with the site work as before. The NH-130CD table has no key inside; it is found by the alignment.
+- Tests: 47 engine tests and 42 interface checks (44 with the optional old-project file).
+
 ## 2.2.1 (22 Dec 2026): bridge stage rule
 
 ### Method (engine 2.2.0)
