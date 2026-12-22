@@ -219,5 +219,7 @@ const idbTable = (p, key) => p.evaluate((key) => new Promise((ok) => {
   ok("no script errors", errors.length === 0, errors.slice(0, 5).join(" | "));
   await b.close();
   for (const r of results) console.log(r.join("  "));
-  console.log(results.filter((r) => r[0] === "FAIL").length ? "SOME TESTS FAILED" : "ALL UI TESTS PASSED");
+  const failed = results.some((r) => r[0] === "FAIL");
+  console.log(failed ? "SOME TESTS FAILED" : "ALL UI TESTS PASSED");
+  if (failed) process.exitCode = 1;       // so that an automatic run is marked as failed
 })().catch((e) => { console.error("UI test crashed:", e); for (const r of results) console.log(r.join("  ")); process.exit(1); });

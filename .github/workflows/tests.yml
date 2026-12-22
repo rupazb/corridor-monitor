@@ -1,0 +1,57 @@
+# Runs the engine tests and the interface checks on every push and pull request.
+# It only reports: GitHub Pages publishes `main` by itself and does not wait for this result.
+# Not covered here: Pyodide, Google sign-in, live Earth Engine and live OpenStreetMap. See TESTING.md.
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    name: Engine tests (pandas ${{ matrix.pandas }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The versions visitors get: one row for each entry of PYODIDE_VERSIONS in worker.js. Change them together.
+        include:
+          - { python: "3.14", numpy: "2.4.6", pandas: "3.0.2", sklearn: "1.8.0" }   # Pyodide 314.0.7
+          - { python: "3.13", numpy: "2.2.5", pandas: "2.3.3", sklearn: "1.7.0" }   # Pyodide 0.29.5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install numpy==${{ matrix.numpy }} pandas==${{ matrix.pandas }} scikit-learn==${{ matrix.sklearn }} pytest openpyxl
+      - run: python -m pytest tests -q -W error::FutureWarning
+
+  interface:
+    name: Interface checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - run: pip install numpy==2.4.6 pandas==3.0.2 scikit-learn==1.8.0 openpyxl
+      - run: npm install --no-save playwright@1.63.0
+      - run: npx playwright install --with-deps chromium
+      - name: Click through the app
+        run: |
+          python tests/ui_server.py 8766 &
+          curl -s --retry 30 --retry-connrefused --retry-delay 1 -o /dev/null http://127.0.0.1:8766/
+          node tests/ui_test.js http://127.0.0.1:8766 tests/out
+      - name: Keep the screenshots if a check failed
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: interface-screenshots
+          path: tests/out
+          if-no-files-found: ignore
