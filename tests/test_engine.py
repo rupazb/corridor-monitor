@@ -415,3 +415,13 @@ def test_flag_stability_per_segment(tmp_path):
     assert np.median(flagged) >= 0.9
     csv = pd.read_csv(io.BytesIO(__import__("base64").b64decode(out["files"]["progress_by_chainage.csv"])))
     assert "flag_stability" in csv.columns and csv.loc[csv["line"] == "road", "flag_stability"].notna().all()
+
+
+def test_ganga_example_script_is_current():
+    """The Earth Engine script in examples/ exports this project's key, so its file is accepted without a question."""
+    d = os.path.join(ROOT, "examples", "ganga_expressway")
+    r = json.loads(web_api.prepare(os.path.join(d, "ganga_expressway_km0-20.geojson"), "ganga_expressway_km0-20.geojson", "{}"))
+    js = open(os.path.join(d, "earth_engine_script_km0-20.js"), encoding="utf-8").read()
+    assert js.count(".set('key', '%s')" % r["prep"]["key"]) == 2       # Sentinel-2 and Sentinel-1 tables
+    lines = lambda text: next(x for x in text.splitlines() if x.startswith("var LINES = "))
+    assert lines(js) == lines(web_api.gee_script(r["prep_id"], "x"))
