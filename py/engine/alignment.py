@@ -86,8 +86,13 @@ class AlignmentError(Exception):
     pass
 
 
+_SEEN_TYPES = set()
+
+
 def _geojson_parts(obj):
     parts = []
+    if isinstance(obj, dict) and obj.get("type"):
+        _SEEN_TYPES.add(obj.get("type"))
     if isinstance(obj, dict):
         t = obj.get("type")
         if t == "FeatureCollection":
@@ -150,6 +155,7 @@ def _shp_parts(data):
 
 def read_alignment_bytes(filename, data):
     """Return a list of line parts, each a list of (lon, lat)."""
+    _SEEN_TYPES.clear()
     ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
     if ext in ("geojson", "json"):
         parts = _geojson_parts(json.loads(data.decode("utf-8-sig")))
@@ -183,11 +189,32 @@ def read_alignment_bytes(filename, data):
         raise AlignmentError("unsupported file type '.%s'. Use GeoJSON, KML/KMZ or a zipped shapefile." % ext)
     parts = [[(float(p[0]), float(p[1])) for p in part] for part in parts if len(part) >= 2]
     if not parts:
+        if _SEEN_TYPES & {"Polygon", "MultiPolygon"}:
+            raise AlignmentError("the file holds polygons (for example a right-of-way outline), not a line. Upload the road "
+                                 "centreline as a line.")
+        if _SEEN_TYPES & {"Point", "MultiPoint"}:
+            raise AlignmentError("the file holds points, not a line. Upload the road centreline as a line.")
         raise AlignmentError("no line geometry found in the file")
     allp = np.array([p for part in parts for p in part])
     if np.abs(allp[:, 0]).max() > 180 or np.abs(allp[:, 1]).max() > 90:
         raise AlignmentError("coordinates are not longitude/latitude. Re-export the alignment in WGS84 (EPSG:4326).")
+    if _looks_swapped(allp):
+        raise AlignmentError("the coordinates look like latitude/longitude in the wrong order (the line falls outside India, "
+                             "and swapping the two puts it inside). Re-export it as longitude, latitude.")
     return parts
+
+
+# rough box around India, only used to spot swapped coordinates
+_INDIA = (68.0, 6.0, 98.5, 37.5)
+
+
+def _in_box(lon, lat, box=_INDIA):
+    return (lon >= box[0]) & (lon <= box[2]) & (lat >= box[1]) & (lat <= box[3])
+
+
+def _looks_swapped(allp):
+    lon, lat = allp[:, 0], allp[:, 1]
+    return (not _in_box(lon, lat).any()) and bool(_in_box(lat, lon).all())
 
 
 # --------------------------------------------------------------------------- geometry helpers
@@ -255,7 +282,8 @@ def stitch(parts_xy, join_m=150.0, gap_m=2500.0, max_turn_deg=60.0):
     parts = [_dedupe(np.asarray(p, float)) for p in parts_xy if len(p) >= 2]
     parts = [p for p in parts if _cum(p)[-1] > 1.0]
     if len(parts) == 1:
-        return parts[0], {"parts": 1, "used": 1, "gaps_bridged": 0}
+        return parts[0], {"parts": 1, "used": 1, "gaps_bridged": 0, "left_out_km": 0.0, "left_out_parts": 0,
+                          "longest_left_out_km": 0.0}
     lens = [_cum(p)[-1] for p in parts]
     order = np.argsort(lens)[::-1]
     used = np.zeros(len(parts), bool)
@@ -300,7 +328,10 @@ def stitch(parts_xy, join_m=150.0, gap_m=2500.0, max_turn_deg=60.0):
                     else:
                         chain = np.vstack([cand[::-1], chain])
                     grew = True
-    return _dedupe(chain), {"parts": len(parts), "used": int(used.sum()), "gaps_bridged": gaps}
+    left = [float(lens[i]) / 1000 for i in range(len(parts)) if not used[i]]
+    return _dedupe(chain), {"parts": len(parts), "used": int(used.sum()), "gaps_bridged": gaps,
+                            "left_out_km": round(sum(left), 2), "left_out_parts": len(left),
+                            "longest_left_out_km": round(max(left), 2) if left else 0.0}
 
 
 def offset_line(xy, d, smooth_tol=150.0):
@@ -370,6 +401,9 @@ def prepare(parts_ll, from_km=0.0, to_km=None, reverse=False, ch0=None, offset_m
     total_km = _cum(line)[-1] / 1000.0
     k0 = max(0.0, float(from_km or 0.0))
     k1 = total_km if to_km in (None, "", 0) else min(float(to_km), total_km)
+    if offset_m is None or not (500 <= float(offset_m) <= 5000):
+        raise AlignmentError("control lines must be 500-5000 m from the road (they measure false alarms on land where "
+                             "nothing was built); 1500 m is the default")
     if k1 - k0 < 1.0:
         raise AlignmentError("the selected stretch is shorter than 1 km (line is %.1f km long)" % total_km)
     if k1 - k0 > max_km:
@@ -380,10 +414,14 @@ def prepare(parts_ll, from_km=0.0, to_km=None, reverse=False, ch0=None, offset_m
     n = max(n, 1)
     ch0 = k0 if ch0 in (None, "") else float(ch0)
     lines = {"road": cut_bins(road, n, ch0, bin_m / 1000)}
-    notes = []
+    notes, warnings = [], []
     if sinfo["parts"] > 1:
         notes.append("stitched %d of %d line parts into one line%s" % (
             sinfo["used"], sinfo["parts"], (", bridging %d gap(s)" % sinfo["gaps_bridged"]) if sinfo["gaps_bridged"] else ""))
+    if sinfo.get("longest_left_out_km", 0) >= 1.0:
+        warnings.append("%d part(s) of the file, %.1f km in all (the longest %.1f km), do not join the main line and are "
+                        "NOT analysed (a gap over 2.5 km or a sharp turn). Check the map; analyse them as a separate project."
+                        % (sinfo["left_out_parts"], sinfo["left_out_km"], sinfo["longest_left_out_km"]))
     if offset_m and offset_m > 0:
         for name, d in (("ctrlL", offset_m), ("ctrlR", -offset_m)):
             c = offset_line(road, d)
@@ -398,6 +436,6 @@ def prepare(parts_ll, from_km=0.0, to_km=None, reverse=False, ch0=None, offset_m
             b["ll"] = [[round(float(x), 6), round(float(y), 6)] for x, y in zip(lo, la)]
     return {"zone": zone, "north": north, "epsg": (32600 if north else 32700) + zone,
             "total_km": round(total_km, 2), "from_km": round(k0, 2), "to_km": round(k1, 2),
-            "ch0": ch0, "n_bins": n, "offset_m": offset_m, "lines": lines, "notes": notes,
+            "ch0": ch0, "n_bins": n, "offset_m": offset_m, "lines": lines, "notes": notes, "warnings": warnings,
             "full_line_ll": [[round(float(x), 6), round(float(y), 6)] for x, y in
                              zip(*utm_to_ll(*simplify(line, 10).T, zone, north))]}

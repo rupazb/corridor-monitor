@@ -5,7 +5,11 @@
 /* global ee, google */
 const RAW = ["B2", "B3", "B4", "B8", "B11", "B12"];
 export const COLS = ["line", "ch_km", "month", "zone", "n_obs", "NDVI", "UI", "BSI", "MNDWI", "VIS", "SWIRB"];
-const EE_SCOPES = ["https://www.googleapis.com/auth/earthengine", "https://www.googleapis.com/auth/cloud-platform"];
+// Full scopes by default (as tested). Set eeReadOnlyScope: true in config.js to ask only for read-only Earth Engine access
+// (Google shows a much milder consent screen; Earth Engine documents that it still allows running computations).
+const FULL_SCOPES = ["https://www.googleapis.com/auth/earthengine", "https://www.googleapis.com/auth/cloud-platform"];
+const READONLY_SCOPES = ["https://www.googleapis.com/auth/earthengine.readonly"];
+let EE_SCOPES = FULL_SCOPES;
 const TOKEN = "cm_ee_token", WHO = "cm_ee_account";
 let state = "off", onState = () => {}, onExpired = () => {};
 let clientId = "", project = "", initedProject = null, tokenClient = null, account = "", waiting = [];
@@ -31,6 +35,7 @@ function loadGis() {
 // cfg: {clientId, project, onState(state, msg), onExpired()}
 export async function eeSetup(cfg) {
   clientId = cfg.clientId || ""; project = cfg.project || "";
+  EE_SCOPES = cfg.readOnly ? READONLY_SCOPES : FULL_SCOPES;
   onState = cfg.onState || onState; onExpired = cfg.onExpired || onExpired;
   account = get(localStorage, WHO) || "";
   if (!clientId || !window.ee) { set("off"); return; }
@@ -114,8 +119,16 @@ function nextMonth(m) { let [y, mm] = m.split("-").map(Number); mm += 1; if (mm 
 const evaluate = (obj) => new Promise((ok, no) => obj.evaluate((v, err) => (err ? no(new Error(err)) : ok(v))));
 
 // prep: the app's prepared alignment (lines {name: [[ch_km, [[lon,lat],...]], ...]}, epsg, recipe).
-// Returns CSV text with COLS, one row per segment, zone and month.
-export async function fetchMonths(prep, months, { progress = () => {}, log = () => {}, concurrency = 6, maxBins = 400 } = {}) {
+// Months are fetched in parallel; whenever `batch` months are complete their rows go to onBatch(csvText, months), so an
+// interrupted fetch keeps what it already has. Resolves {done: [...months], failed: [...months], error: message|null}.
+export const S1_COLS = ["line", "ch_km", "month", "zone", "n_obs", "VV_lin", "VH_lin"];
+const toCsv = (rows, cols = COLS) => {
+  const cell = (v) => (v === null || v === undefined || (typeof v === "number" && !isFinite(v)) ? "" : String(v));
+  return cols.join(",") + "\n" + rows.map((r) => cols.map((c) => cell(c === "n_obs" ? (r[c] ?? 0) : r[c])).join(",")).join("\n") + "\n";
+};
+// kind "s2": Sentinel-2 indices (median of cloud-free scenes); kind "s1": Sentinel-1 VV/VH gamma0 in linear power (mean of
+// all IW scenes of the month, both orbits), used only on bridge and viaduct segments.
+export async function fetchMonths(prep, months, { progress = () => {}, log = () => {}, onBatch = async () => {}, concurrency = 6, maxBins = 400, batch = 6, kind = "s2" } = {}) {
   const R = prep.recipe, chunks = [], all = [];
   for (const [ln, bins] of Object.entries(prep.lines)) {
     let full = [];
@@ -130,10 +143,24 @@ export async function fetchMonths(prep, months, { progress = () => {}, log = () 
     }
   }
   const aoi = ee.Geometry.MultiPoint(all).bounds().buffer(R.bg_outer + 200);
+  const s1 = ee.ImageCollection("COPERNICUS/S1_GRD").filterBounds(aoi)
+    .filterDate(months[0] + "-01", nextMonth(months[months.length - 1]) + "-01")
+    .filter(ee.Filter.eq("instrumentMode", "IW"))
+    .filter(ee.Filter.listContains("transmitterReceiverPolarisation", "VV"))
+    .filter(ee.Filter.listContains("transmitterReceiverPolarisation", "VH"))
+    .map((img) => {
+      const cosT = img.select("angle").multiply(Math.PI / 180).cos();      // archive is in dB: back to linear, flatten for angle
+      return ee.Image(ee.Image(10).pow(img.select(["VV", "VH"]).divide(10)).divide(cosT).rename(["VV_lin", "VH_lin"])
+        .toFloat().copyProperties(img, ["system:time_start"]));
+    });
+  const empty1 = ee.Image.constant([0, 0]).rename(["VV_lin", "VH_lin"]).toFloat().updateMask(ee.Image(0));
   const cs = ee.ImageCollection("GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED");
-  const s2 = ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED").filterBounds(aoi)
+  // kind "s2sr": the 2019 surface-reflectance months a top-of-atmosphere project needs for its water screen (rows coll = SR)
+  const coll = kind === "s2sr" ? "COPERNICUS/S2_SR_HARMONIZED" : (R.collection || "COPERNICUS/S2_SR_HARMONIZED");
+  const s2 = ee.ImageCollection(coll).filterBounds(aoi)
     .filterDate(months[0] + "-01", nextMonth(months[months.length - 1]) + "-01")
     .linkCollection(cs, ["cs_cdf"])
+    .filter(ee.Filter.listContains("system:band_names", "cs_cdf"))
     .map((img) => ee.Image(img.select(RAW).divide(10000).toFloat().updateMask(img.select("cs_cdf").gte(R.cloud_cdf))
       .copyProperties(img, ["system:time_start"])));
   const empty = ee.Image.constant([0, 0, 0, 0, 0, 0]).rename(RAW).toFloat().updateMask(ee.Image(0));
@@ -141,37 +168,55 @@ export async function fetchMonths(prep, months, { progress = () => {}, log = () 
 
   const jobs = [];
   for (const m of months) for (let k = 0; k < chunks.length; k++) jobs.push([m, k]);
-  log(`Earth Engine: ${months.length} months, ${jobs.length} requests`);
-  const rows = [];
-  let done = 0, next = 0;
+  log(`Earth Engine (${kind === "s1" ? "Sentinel-1 radar" : kind === "s2sr" ? "Sentinel-2 surface reflectance for the water screen" : "Sentinel-2"}): ${months.length} months, ${jobs.length} requests`);
+  const byMonth = {}, left = {}, ready = [], done = [];
+  months.forEach((m) => { byMonth[m] = []; left[m] = chunks.length; });
+  let finished = 0, next = 0, stopped = null, flushing = Promise.resolve();
+  const flush = (all) => {
+    if (!ready.length || (!all && ready.length < batch)) return flushing;
+    const ms = ready.splice(0, ready.length), rows = [];
+    ms.forEach((m) => { rows.push(...byMonth[m]); delete byMonth[m]; });
+    if (kind === "s2sr") rows.forEach((r) => { r.coll = "SR"; });
+    flushing = flushing.then(() => onBatch(toCsv(rows, kind === "s1" ? S1_COLS : kind === "s2sr" ? [...COLS, "coll"] : COLS), ms)).then(() => { done.push(...ms); });
+    return flushing;
+  };
   async function one([m, k]) {
     for (let a = 0; a < 5; a++) {
       try {
         const t0 = ee.Date(m + "-01");
-        const col = s2.filterDate(t0, t0.advance(1, "month")).merge(ee.ImageCollection([empty]));
-        const nobs = col.map((i) => i.select("B4").mask().rename("n_obs")).sum().unmask(0);
-        const img = indices(col.median()).addBands(nobs);
-        const fc = img.reduceRegions({ collection: chunks[k], reducer: ee.Reducer.median(), scale: 10, crs, tileScale: 4 })
+        let img, reducer;
+        if (kind === "s1") {
+          const col = s1.filterDate(t0, t0.advance(1, "month")).merge(ee.ImageCollection([empty1]));
+          const nobs = col.map((i) => i.select("VV_lin").mask().rename("n_obs")).sum().unmask(0).toFloat();
+          img = col.mean().addBands(nobs); reducer = ee.Reducer.mean();
+        } else {
+          const col = s2.filterDate(t0, t0.advance(1, "month")).merge(ee.ImageCollection([empty]));
+          const nobs = col.map((i) => i.select("B4").mask().rename("n_obs")).sum().unmask(0);
+          img = indices(col.median()).addBands(nobs); reducer = ee.Reducer.median();
+        }
+        const fc = img.reduceRegions({ collection: chunks[k], reducer, scale: 10, crs, tileScale: 4 })
           .map((f) => f.setGeometry(null));
         const v = await evaluate(fc);
-        for (const f of v.features) rows.push(Object.assign({}, f.properties, { month: m }));
+        for (const f of v.features) byMonth[m].push(Object.assign({}, f.properties, { month: m }));
         return;
       } catch (e) {
-        if (a === 4) throw new Error(`Earth Engine, ${m}: ${e.message}`);
+        if (a === 4 || stopped) throw new Error(`${m}: ${e.message}`);
         await new Promise((r) => setTimeout(r, (3000 * (a + 1)) + (/too many|quota|rate/i.test(e.message) ? 10000 : 0)));
       }
     }
   }
   async function lane() {
-    while (next < jobs.length) {
+    while (next < jobs.length && !stopped) {
       const j = jobs[next++];
-      await one(j);
-      done++;
-      progress(done / jobs.length);
-      if (done % Math.max(1, Math.round(jobs.length / 10)) === 0) log(`  ${done} / ${jobs.length}`);
+      try { await one(j); } catch (e) { stopped = stopped || e.message; return; }
+      finished++;
+      if (--left[j[0]] === 0) { ready.push(j[0]); flush(false); }
+      progress(finished / jobs.length);
+      if (finished % Math.max(1, Math.round(jobs.length / 10)) === 0) log(`  ${finished} / ${jobs.length}`);
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, lane));
-  const cell = (v) => (v === null || v === undefined || (typeof v === "number" && !isFinite(v)) ? "" : String(v));
-  return COLS.join(",") + "\n" + rows.map((r) => COLS.map((c) => cell(c === "n_obs" ? (r[c] ?? 0) : r[c])).join(",")).join("\n") + "\n";
+  await flush(true);
+  const failed = months.filter((m) => !done.includes(m));
+  return { done, failed, error: stopped };
 }

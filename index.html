@@ -15,8 +15,9 @@
 <aside>
   <div class="brand"><svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect x="1" y="1" width="20" height="20" rx="5" fill="#111"/><path d="M6 15 L10 9 L13 12 L16 7" stroke="#fff" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>Corridor Monitor</div>
   <button class="btn primary" id="newBtn">New project</button>
+  <label class="btn" id="impLbl" title="Open a project file exported from this app">Import project<input type="file" id="impFile" accept=".json,.cmproj" class="hidden"></label>
   <div class="side-sec">
-    <span class="k">Projects</span>
+    <span class="k">Projects <span class="muted" id="storeNote"></span></span>
     <div id="projList" class="plist"></div>
   </div>
   <div class="side-sec" id="eeCard">
@@ -25,7 +26,7 @@
     <span class="who small muted" id="eeWho"></span>
     <button class="btn" id="eeBtn">Sign in with Google</button>
   </div>
-  <div class="side-sec engine"><span class="k">Engine</span><span id="engState"></span></div>
+  <div class="side-sec engine"><span class="k">Engine <span class="muted" id="engVer"></span></span><span id="engState"></span></div>
 </aside>
 
 <main>
@@ -34,19 +35,23 @@
   <div class="row noprint" id="projActions">
     <button class="btn" id="updBtn">Update</button>
     <button class="btn" id="editBtn">Edit</button>
+    <button class="btn" id="expBtn" title="Save this project, its satellite table and results as one file">Export</button>
     <button class="btn" id="delBtn">Delete</button>
     <button class="btn" onclick="window.print()">Print</button>
   </div>
 </div>
 <div class="wrap">
+<div id="engBanner" class="hidden"></div>
+<div id="legacy" class="hidden"></div>
 
 <section class="card" id="setupCard">
   <div id="dropZone" class="drop" tabindex="0" role="button" aria-label="Alignment file">
     <svg width="30" height="30" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18 C8 14 10 15 13 11 S18 6 20 5" stroke="#2F3437" stroke-width="1.6" fill="none" stroke-linecap="round"/><circle cx="4" cy="18" r="1.6" fill="#2F3437"/><circle cx="20" cy="5" r="1.6" fill="#2F3437"/></svg>
     <b id="dropTitle">Alignment</b>
-    <span class="muted small" id="dropSub">GeoJSON · KML / KMZ · zipped shapefile</span>
+    <span class="muted small" id="dropSub">GeoJSON · KML / KMZ · zipped shapefile (the road centreline, longitude / latitude)</span>
     <input type="file" id="alnFile" accept=".geojson,.json,.kml,.kmz,.zip,.shp" class="hidden">
   </div>
+  <div class="row small" id="demoRow"><span class="muted">No file to hand?</span><button class="btn" id="demoBtn">Try the example: NH-130CD km 40-60</button></div>
   <div class="grid">
     <label class="f">Project name<input type="text" id="pName"></label>
     <label class="f">From km<input type="number" id="fromKm" value="0" step="0.1"></label>
@@ -57,11 +62,14 @@
     <div class="grid">
       <label class="f">Chainage at start, km<input type="number" id="ch0" step="0.1" placeholder="= From km"></label>
       <label class="f">Direction<select id="rev"><option value="0">First vertex</option><option value="1">Last vertex</option></select></label>
-      <label class="f">Control lines, m<input type="number" id="offset" value="1500" step="100"></label>
-      <label class="f">Baseline ends<input type="number" id="baseEnd" value="2021" min="2020" max="2030"></label>
+      <label class="f">Control lines, m<input type="number" id="offset" value="1500" step="100" min="500" max="5000"></label>
+      <label class="f">Baseline ends (year before works)<input type="number" id="baseEnd" value="2021" min="2016" step="1"></label>
+      <label class="f">Images<select id="imagery"><option value="SR">Surface reflectance, from 2019</option><option value="TOA">Top-of-atmosphere, from 2016 (works before 2021)</option></select></label>
       <label class="f">Packages, km<input type="text" id="pkgs" placeholder="0-6.5, 6.5-20"></label>
-      <label class="f">Reported progress<input type="file" id="repFile" accept=".csv,.xlsx"></label>
+      <label class="f">Reported progress (CSV or Excel)<input type="file" id="repFile" accept=".csv,.xlsx"></label>
     </div>
+    <p class="small muted" style="margin:10px 0 0">The baseline must be at least two years with clear images <b>before works began</b>. Surface-reflectance images start in 2019; for works that began earlier choose top-of-atmosphere images (from 2016; the water screen is then decided on the 2019 surface-reflectance images).
+      Control lines run on both sides at this distance and measure how often land where nothing was built is flagged.</p>
   </details>
   <div id="prepNotes"></div>
   <div class="row" id="prepChips"></div>
@@ -91,6 +99,7 @@
 
 <div id="results" class="hidden">
   <section class="tiles" id="tiles"></section>
+  <section class="card" id="trustCard"><div class="row between"><h2>How sure is this?</h2><span id="trustPill"></span></div><div id="trust"></div></section>
   <section class="card"><h2>Phase by chainage, dry season (Jan-Apr)</h2><div id="strip"></div></section>
   <div class="two">
     <section class="card"><h2>Road by season, %</h2><div id="bars"></div></section>
@@ -98,7 +107,8 @@
   </div>
   <section class="card hidden" id="pkgCard"><h2>Packages</h2><div id="pkgTable"></div></section>
   <section class="card hidden" id="repCard">
-    <div class="row between"><h2>Reported vs observed</h2><span class="pill p-bad hidden" id="flagPill"></span></div>
+    <div class="row between"><h2>Reported progress against what the satellite sees</h2><span class="row" id="repPills"></span></div>
+    <div id="repNotes"></div>
     <div id="repTable"></div>
     <div id="flags"></div>
   </section>
@@ -112,7 +122,8 @@
   <div class="dlg">
     <h2 id="eeDlgTitle">Sign in to Earth Engine</h2>
     <p class="small muted" id="eeDlgSub"></p>
-    <label class="f">Cloud project<input type="text" id="eeDlgProj" placeholder="registered for Earth Engine" autocomplete="off" spellcheck="false"></label>
+    <label class="f">Cloud project<input type="text" id="eeDlgProj" placeholder="your project registered for Earth Engine" autocomplete="off" spellcheck="false"></label>
+    <p class="small muted" style="margin:-6px 0 0">Use your own Google Cloud project registered for Earth Engine (free for research and teaching at earthengine.google.com/noncommercial).</p>
     <div id="eeDlgNote"></div>
     <div class="row">
       <button class="btn primary" id="eeDlgGo">Sign in with Google</button>

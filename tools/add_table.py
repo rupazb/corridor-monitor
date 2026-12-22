@@ -32,7 +32,14 @@ def main():
     r = json.loads(web_api.prepare(os.path.abspath(a.alignment), os.path.basename(a.alignment), json.dumps(opts)))
     key, prep = r["prep"]["key"], web_api.PREPS[r["prep_id"]]
     df = imagery.read_export_csvs([(f, open(f, "rb").read()) for f in a.export])
-    df = df.drop_duplicates(["line", "ch_km", "month", "zone"], keep="last")
+    if "key" in df.columns:
+        keys = set(df["key"].dropna().astype(str)) - {"", "nan"}
+        if keys and keys != {key}:
+            sys.exit("the export was made for a different alignment or options (key %s, expected %s)" % (", ".join(sorted(keys)), key))
+        df = df.drop(columns=["key"])
+    else:
+        print("note: the export has no project key; make sure it was made for this alignment and these options")
+    df = imagery.merge_duplicates(df)
     df = web_api._restrict(df, prep)
     if df.empty:
         sys.exit("the export does not match this alignment and these options")

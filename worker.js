@@ -1,8 +1,9 @@
 // Corridor Monitor: ALGEL-C engine in a web worker (Python via Pyodide). Nothing leaves the browser.
 const PYODIDE_VERSIONS = ["314.0.7", "0.29.5"];
 // (no file starting with "_" is fetched: GitHub Pages hides such files unless .nojekyll is present)
-const ENGINE_FILES = ["engine/alignment.py", "engine/imagery.py", "engine/algelc.py",
-                      "engine/report.py", "web_api.py"];
+const ENGINE_FILES = ["engine/alignment.py", "engine/imagery.py", "engine/algelc.py", "engine/radar.py",
+                      "engine/structures.py", "engine/report.py", "web_api.py"];
+const DATA_FILES = ["engine/pooled_training.csv.gz"];   // binary: the fallback model's training labels (thesis sites)
 const BASE = new URL("./", self.location);
 let py = null, api = null, ver = null, stage2 = null;
 const status = (stage, msg) => self.postMessage({ type: "status", stage, msg });
@@ -25,6 +26,10 @@ async function boot() {
     if (!r.ok) throw new Error("missing py/" + f);
     py.FS.writeFile("/home/pyodide/cm/" + f, await r.text());
   }
+  for (const f of DATA_FILES) {
+    const r = await fetch(new URL("py/" + f, BASE), { cache: "no-cache" });
+    if (r.ok) py.FS.writeFile("/home/pyodide/cm/" + f, new Uint8Array(await r.arrayBuffer()));   // optional: no fallback without it
+  }
   py.runPython("import sys; sys.path.insert(0, '/home/pyodide/cm')");
   api = py.pyimport("web_api");
   status("ready1", "scikit-learn");
@@ -36,6 +41,18 @@ async function boot() {
 }
 const stage1 = boot();
 stage1.catch(e => status("error", e.message));
+
+// Excel reader for reported-progress files, loaded only when an .xlsx file is used
+let excel = null;
+function loadExcelReader() {
+  if (!excel) {
+    excel = py.loadPackage(["openpyxl"]).catch(async () => {
+      await py.loadPackage(["micropip"]);
+      await py.runPythonAsync("import micropip\nawait micropip.install('openpyxl')");
+    }).catch(() => { excel = null; throw new Error("the Excel reader could not be loaded; save the reported progress as CSV and load that"); });
+  }
+  return excel;
+}
 
 let n = 0;
 function put(name, buf) {
@@ -58,13 +75,18 @@ self.onmessage = async (ev) => {
     await stage1;
     if (m.cmd === "prepare") {
       reply(JSON.parse(api.prepare(put(m.filename, m.bytes), m.filename, JSON.stringify(m.opts || {}))));
+    } else if (m.cmd === "info") {
+      reply(JSON.parse(api.engine_info()));
     } else if (m.cmd === "script") {
       reply(api.gee_script(m.prepId, m.name || ""));
+    } else if (m.cmd === "structures") {
+      reply(JSON.parse(api.set_structures(m.prepId, m.text || "")));
     } else if (m.cmd === "months") {
       reply(JSON.parse(api.table_months(py.toPy(m.tables.map(t => put(t.name, t.bytes))))));
     } else if (m.cmd === "run") {
       await stage2;
       const tables = m.tables.map(t => put(t.name, t.bytes));
+      if (m.reported && /\.xlsx?$/i.test(m.reported.name)) await loadExcelReader();
       const rep = m.reported ? put(m.reported.name, m.reported.bytes) : null;
       const out = api.run.callKwargs(m.prepId, JSON.stringify(m.opts || {}), py.toPy(tables), {
         reported_path: rep,

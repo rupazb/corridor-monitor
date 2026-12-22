@@ -21,6 +21,12 @@ import numpy as np
 import pandas as pd
 
 START = "2019-01-01"
+# Imagery recipes. Surface reflectance (SR) is the default; it starts in 2019 over India. Top-of-atmosphere (TOA) goes back to
+# 2016 for works that began before 2021, but over-flags water, so the water screen of a TOA project is decided on the 2019 SR
+# images of the same segments (thesis rule: one screen per physical line, on surface reflectance).
+RECIPES = {"SR": {"collection": "COPERNICUS/S2_SR_HARMONIZED", "start": "2019-01-01"},
+           "TOA": {"collection": "COPERNICUS/S2_HARMONIZED", "start": "2016-01-01"}}
+SCREEN_YEAR = 2019
 CORR_HALF = 30
 BG_INNER, BG_OUTER = 150, 400
 CLOUD_CDF = 0.60
@@ -54,7 +60,20 @@ def cache_key(prep):
             h.update(("%s|%.3f|" % (name, b["ch_km"])).encode())
             h.update(json.dumps([[round(x, 5), round(y, 5)] for x, y in b["ll"]]).encode())
     h.update(("%d|%d|%d|%.2f" % (CORR_HALF, BG_INNER, BG_OUTER, CLOUD_CDF)).encode())
+    if prep.get("imagery", "SR") != "SR":                  # SR keys stay as they were (published tables keep working)
+        h.update(("|" + prep["imagery"]).encode())
     return h.hexdigest()[:16]
+
+
+def recipe(prep):
+    return RECIPES.get(prep.get("imagery", "SR"), RECIPES["SR"])
+
+
+def screen_months(prep):
+    """SR months a TOA project also needs, for the water screen."""
+    if prep.get("imagery", "SR") == "SR":
+        return []
+    return months_between("%d-01-01" % SCREEN_YEAR, "%d-01-01" % (SCREEN_YEAR + 1))
 
 
 def cache_path(key):
@@ -260,7 +279,59 @@ def read_export_csvs(files):
             df[c] = np.nan
     df["line"] = df["line"].astype(str).map(_role)
     df["ch_km"] = df["ch_km"].astype(float).round(3)
-    return df[COLS]
+    cols = COLS + [c for c in ("key", "coll") if c in df.columns]
+    return df[cols]
+
+
+def _header(name, data):
+    if name.lower().endswith(".gz"):
+        data = gzip.decompress(data)
+    return data[:4096].decode("utf-8", "ignore").splitlines()[0] if data else ""
+
+
+def is_radar_file(name, data):
+    h = _header(name, data)
+    return "VV_lin" in h and "VH_lin" in h
+
+
+def read_radar_csvs(files):
+    """files: list of (name, bytes) of Sentinel-1 tables (line, ch_km, month, zone, n_obs, VV_lin, VH_lin[, key])."""
+    frames = []
+    for name, data in files:
+        if name.lower().endswith(".gz"):
+            data = gzip.decompress(data)
+        frames.append(pd.read_csv(io.BytesIO(data)))
+    df = pd.concat(frames, ignore_index=True)
+    missing = [c for c in ["line", "ch_km", "month", "zone", "n_obs", "VV_lin", "VH_lin"] if c not in df.columns]
+    if missing:
+        raise ValueError("the radar export is missing columns: " + ", ".join(missing))
+    df["line"] = df["line"].astype(str).map(_role)
+    df["ch_km"] = df["ch_km"].astype(float).round(3)
+    df["month"] = df["month"].astype(str)
+    cols = ["line", "ch_km", "month", "zone", "n_obs", "VV_lin", "VH_lin"] + (["key"] if "key" in df.columns else [])
+    return df[cols]
+
+
+def merge_duplicates(df):
+    """One row per (line, ch_km, month, zone), whatever order the files came in.
+
+    Exports split into pieces (e.g. km 0-42 and 42-84) both report the segment at the join. Keeping "the last row"
+    made the result depend on upload order (NH-130CD: 89.4 vs 89.8 % road flagged). The two rows measure the same
+    100 m of ground, so their index values are averaged and the larger image count is kept."""
+    k = ["line", "ch_km", "month", "zone"]
+    dup = df.duplicated(k, keep=False)
+    if not dup.any():
+        return df
+    d = df[dup]
+    vals = [c for c in d.columns if c not in k and c != "n_obs" and pd.api.types.is_numeric_dtype(d[c])]
+    agg = {c: "mean" for c in vals}
+    if "n_obs" in d.columns:
+        agg["n_obs"] = "max"
+    for c in d.columns:
+        if c not in k and c not in agg:
+            agg[c] = "first"
+    merged = d.groupby(k, as_index=False, sort=False).agg(agg)
+    return pd.concat([df[~dup], merged[df.columns]], ignore_index=True)
 
 
 def _role(name):
@@ -273,6 +344,22 @@ def _role(name):
     return "ctrlL"
 
 
+SR_BLOCK = """
+// Surface reflectance, %(y)d only, for the water screen of this top-of-atmosphere project (rows marked coll = 'SR')
+var sr = s2coll('COPERNICUS/S2_SR_HARMONIZED', '%(y)d-01-01', '%(y1)d-01-01');
+var tableSR = ee.FeatureCollection(ee.List.sequence(0, 11).map(function (m) {
+  var t0 = ee.Date('%(y)d-01-01').advance(m, 'month');
+  var col = sr.filterDate(t0, t0.advance(1, 'month')).merge(ee.ImageCollection([empty]));
+  var nobs = col.map(function (i) { return i.select('B4').mask().rename('n_obs'); }).sum().unmask(0);
+  return indices(col.median()).addBands(nobs).reduceRegions({collection: zones, reducer: ee.Reducer.median(), scale: 10, crs: CRS, tileScale: 4})
+    .map(function (f) { return f.set('month', t0.format('YYYY-MM')).set('key', '%(key)s').set('coll', 'SR').setGeometry(null); });
+})).flatten();
+Export.table.toDrive({collection: tableSR, description: 'CM_%(safe)s_SR2019', fileNamePrefix: 'CM_%(safe)s_SR2019',
+  folder: 'CorridorMonitor', fileFormat: 'CSV',
+  selectors: ['line', 'ch_km', 'month', 'zone', 'n_obs', 'NDVI', 'UI', 'BSI', 'MNDWI', 'VIS', 'SWIRB', 'key', 'coll']});
+"""
+
+
 def gee_script(prep, name):
     """Code Editor script (JavaScript) that exports the same table for these exact segments to Google Drive."""
     lines = {}
@@ -280,20 +367,27 @@ def gee_script(prep, name):
         lines[ln] = [[b["ch_km"], b["ll"]] for b in bins]
     data = json.dumps(lines, separators=(",", ":"))
     end = end_month()
+    rc = recipe(prep)
+    toa = prep.get("imagery", "SR") == "TOA"
     safe = "".join(ch if ch.isalnum() else "_" for ch in name)[:40] or "project"
     return """/**
  * Corridor Monitor - Earth Engine export for: %(name)s
  * Generated by the Corridor Monitor app on %(today)s for exactly the segments the app drew
- * (road + control lines 1.5 km either side, 100 m segments). Same recipe as the NH-130CD runs.
+ * (road + control lines %(off)s m either side, 100 m segments). Same recipe as the NH-130CD runs.
+ * Project key %(key)s: the app checks it when the export is loaded.
  *
  * HOW TO RUN (Earth Engine Code Editor, code.earthengine.google.com):
  *   1. Paste this whole script, click Run.
- *   2. Tasks tab -> RUN the task 'CM_%(safe)s' (about 30-90 min for 20 km).
- *   3. Download Google Drive / CorridorMonitor / CM_%(safe)s.csv
- *   4. In the app: 'Load an Earth Engine export' and pick that CSV. It is kept, so next time
+ *   2. Tasks tab -> RUN the task 'CM_%(safe)s' (Sentinel-2, about 30-90 min for 20 km).
+ *      If the road has bridges or viaducts, also RUN 'CM_%(safe)s_S1' (Sentinel-1 radar; the app uses it
+ *      only on bridge and viaduct segments, where optical images cannot see the works well).
+ *%(toa_note)s
+ *   3. Download Google Drive / CorridorMonitor / CM_%(safe)s.csv (and %(extra_files)s if you ran it)
+ *   4. In the app: 'Load an Earth Engine export' and pick the CSV file(s). They are kept, so next time
  *      uploading the same alignment gives the results straight away.
  */
 var START = '%(start)s', END = '%(end)s';
+var COLLECTION = '%(coll)s';
 var CORR_HALF = %(corr)d, BG_INNER = %(bgi)d, BG_OUTER = %(bgo)d, CLOUD_CDF = %(cdf).2f;
 var CRS = 'EPSG:%(epsg)d';
 var LINES = %(data)s;
@@ -323,12 +417,16 @@ Object.keys(LINES).forEach(function (ln) {
 });
 var aoi = ee.Geometry.MultiPoint(all).bounds().buffer(BG_OUTER + 200);
 var cs = ee.ImageCollection('GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED');
-var s2 = ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED').filterBounds(aoi).filterDate(START, END)
-  .linkCollection(cs, ['cs_cdf'])
-  .map(function (img) {
-    return ee.Image(img.select(RAW).divide(10000).toFloat().updateMask(img.select('cs_cdf').gte(CLOUD_CDF))
-      .copyProperties(img, ['system:time_start']));
-  });
+function s2coll(name, start, end) {
+  return ee.ImageCollection(name).filterBounds(aoi).filterDate(start, end)
+    .linkCollection(cs, ['cs_cdf'])
+    .filter(ee.Filter.listContains('system:band_names', 'cs_cdf'))
+    .map(function (img) {
+      return ee.Image(img.select(RAW).divide(10000).toFloat().updateMask(img.select('cs_cdf').gte(CLOUD_CDF))
+        .copyProperties(img, ['system:time_start']));
+    });
+}
+var s2 = s2coll(COLLECTION, START, END);
 var empty = ee.Image.constant([0, 0, 0, 0, 0, 0]).rename(RAW).toFloat().updateMask(ee.Image(0));
 var n = ee.Date(END).difference(ee.Date(START), 'month').round();
 var table = ee.FeatureCollection(ee.List.sequence(0, n.subtract(1)).map(function (m) {
@@ -337,11 +435,38 @@ var table = ee.FeatureCollection(ee.List.sequence(0, n.subtract(1)).map(function
   var nobs = col.map(function (i) { return i.select('B4').mask().rename('n_obs'); }).sum().unmask(0);
   var img = indices(col.median()).addBands(nobs);
   return img.reduceRegions({collection: zones, reducer: ee.Reducer.median(), scale: 10, crs: CRS, tileScale: 4})
-    .map(function (f) { return f.set('month', t0.format('YYYY-MM')).setGeometry(null); });
+    .map(function (f) { return f.set('month', t0.format('YYYY-MM')).set('key', '%(key)s').setGeometry(null); });
 })).flatten();
 Export.table.toDrive({collection: table, description: 'CM_%(safe)s', fileNamePrefix: 'CM_%(safe)s',
   folder: 'CorridorMonitor', fileFormat: 'CSV',
-  selectors: ['line', 'ch_km', 'month', 'zone', 'n_obs', 'NDVI', 'UI', 'BSI', 'MNDWI', 'VIS', 'SWIRB']});
+  selectors: ['line', 'ch_km', 'month', 'zone', 'n_obs', 'NDVI', 'UI', 'BSI', 'MNDWI', 'VIS', 'SWIRB', 'key']});
+%(sr_block)s
+// Sentinel-1 radar: VV and VH gamma0 (linear power, flattened for the incidence angle), mean of all IW scenes per month
+var s1 = ee.ImageCollection('COPERNICUS/S1_GRD').filterBounds(aoi).filterDate(START, END)
+  .filter(ee.Filter.eq('instrumentMode', 'IW'))
+  .filter(ee.Filter.listContains('transmitterReceiverPolarisation', 'VV'))
+  .filter(ee.Filter.listContains('transmitterReceiverPolarisation', 'VH'))
+  .map(function (img) {
+    var cosT = img.select('angle').multiply(Math.PI / 180).cos();
+    return ee.Image(ee.Image(10).pow(img.select(['VV', 'VH']).divide(10)).divide(cosT).rename(['VV_lin', 'VH_lin'])
+      .toFloat().copyProperties(img, ['system:time_start']));
+  });
+var empty1 = ee.Image.constant([0, 0]).rename(['VV_lin', 'VH_lin']).toFloat().updateMask(ee.Image(0));
+var table1 = ee.FeatureCollection(ee.List.sequence(0, n.subtract(1)).map(function (m) {
+  var t0 = ee.Date(START).advance(m, 'month');
+  var col = s1.filterDate(t0, t0.advance(1, 'month')).merge(ee.ImageCollection([empty1]));
+  var nobs = col.map(function (i) { return i.select('VV_lin').mask().rename('n_obs'); }).sum().unmask(0).toFloat();
+  return col.mean().addBands(nobs).reduceRegions({collection: zones, reducer: ee.Reducer.mean(), scale: 10, crs: CRS, tileScale: 4})
+    .map(function (f) { return f.set('month', t0.format('YYYY-MM')).set('key', '%(key)s').setGeometry(null); });
+})).flatten();
+Export.table.toDrive({collection: table1, description: 'CM_%(safe)s_S1', fileNamePrefix: 'CM_%(safe)s_S1',
+  folder: 'CorridorMonitor', fileFormat: 'CSV',
+  selectors: ['line', 'ch_km', 'month', 'zone', 'n_obs', 'VV_lin', 'VH_lin', 'key']});
 Map.centerObject(aoi, 12);
-""" % {"name": name, "safe": safe, "today": dt.date.today().isoformat(), "start": START, "end": end,
-       "corr": CORR_HALF, "bgi": BG_INNER, "bgo": BG_OUTER, "cdf": CLOUD_CDF, "epsg": prep["epsg"], "data": data}
+""" % {"name": name, "safe": safe, "today": dt.date.today().isoformat(), "start": rc["start"], "end": end, "coll": rc["collection"],
+       "toa_note": ("\n *      TOP-OF-ATMOSPHERE project (images from 2016): also RUN 'CM_%s_SR2019' (surface reflectance, 2019 only);\n"
+                    " *      the app decides the water screen on it, because top-of-atmosphere images over-flag water." % safe) if toa else "",
+       "extra_files": ("CM_%s_S1.csv / CM_%s_SR2019.csv" % (safe, safe)) if toa else ("CM_%s_S1.csv" % safe),
+       "sr_block": (SR_BLOCK % {"safe": safe, "key": prep.get("key") or cache_key(prep), "y": SCREEN_YEAR, "y1": SCREEN_YEAR + 1}) if toa else "",
+       "corr": CORR_HALF, "bgi": BG_INNER, "bgo": BG_OUTER, "cdf": CLOUD_CDF, "epsg": prep["epsg"], "data": data,
+       "off": ("%g" % prep.get("offset_m", 1500)), "key": prep.get("key") or cache_key(prep)}

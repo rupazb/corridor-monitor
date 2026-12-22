@@ -84,3 +84,13 @@ svg text{font-family:'Geist',Arial,sans-serif}
   .engine{margin-top:0}.top,.wrap{padding-left:16px;padding-right:16px}#map{height:360px}.card{padding:18px;overflow-x:auto}
   .two{grid-template-columns:1fr}.tiles{grid-template-columns:1fr 1fr}.tile .v{font-size:28px}}
 @media print{aside,.noprint,#setupCard,#runCard{display:none!important}.wrap{padding:0}.card{break-inside:avoid}}
+/* v2.1 */
+.sw.na{background:repeating-linear-gradient(45deg,#fff 0 2px,#C9CCD0 2px 4px)}
+table.kv th{width:130px;color:var(--mute);font-weight:500;vertical-align:top;border-bottom:1px solid var(--line)}
+table.kv td{font-size:13px}
+.stack{display:flex;flex-direction:column;gap:8px;margin-top:14px}.stack:empty{display:none}
+#engBanner .note,#legacy .note{font-size:13.5px}
+#repNotes{display:flex;flex-direction:column;gap:8px;margin-bottom:12px}#repNotes:empty{display:none}
+#prepNotes{display:flex;flex-direction:column;gap:8px}
+#impLbl{min-height:34px}
+.flag .pill{margin-bottom:4px}

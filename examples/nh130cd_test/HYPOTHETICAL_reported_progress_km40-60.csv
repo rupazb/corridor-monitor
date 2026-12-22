@@ -1,0 +1,6 @@
+# HYPOTHETICAL reported progress, written for the demo only. It is NOT real NHAI, contractor or Independent Engineer data.
+# It shows how the app checks a progress report against what Sentinel-2 sees. Say so whenever you show it.
+from_km,to_km,stage,report_date
+40,46,surfaced (DBM laid),2024-06-30
+46,53,earthwork / embankment,2024-06-30
+53,60,BC completed,2025-06-30

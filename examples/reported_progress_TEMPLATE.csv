@@ -1,5 +1,8 @@
 # One row per stretch and report. Lines starting with # are ignored.
-# stage: any of  clearing / grubbing  |  earthwork / embankment / subgrade / GSB / WMM  |  surfaced / DBM / BC / PQC / completed
+# stage: what is FINISHED on that stretch, in your own words, for example
+#   clearing / grubbing | earthwork / embankment / subgrade / GSB / WMM | surfaced / DBM / BC / PQC / opened to traffic
+#   "Earthwork completed" is read as earthwork; "BC pending", "in progress" or "80 %" is read as the stage before.
+#   Approvals, land acquisition, structures and bare percentages are skipped (listed under the check).
 # report_date: the date the progress was reported (YYYY-MM-DD). km are chainages in the same system as the app.
 from_km,to_km,stage,report_date
 0,5,surfaced,2025-03-31
