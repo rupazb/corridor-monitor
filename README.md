@@ -149,6 +149,9 @@ Without a client ID the sign-in is hidden, and the Earth Engine script + Load ex
   2. Then `node tests/ui_test.js http://127.0.0.1:8766 tests/out` (needs Playwright) clicks through the example,
      export and import, bad inputs, top-of-atmosphere options, bridges and radar (OpenStreetMap answer mocked), an old
      project, and a phone-width check.
+- **On GitHub:** `.github/workflows/tests.yml` runs both of these on every push and pull request. The result is on the
+  repository's *Actions* page. It only reports: GitHub Pages publishes `main` without waiting for it, so run the tests
+  before a push too.
 - **In a real browser:** `TESTING.md` lists the checks that need Pyodide and a Google sign-in.
 
 ## Folders
