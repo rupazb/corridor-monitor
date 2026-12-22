@@ -10,7 +10,7 @@ http://localhost:8000 in Chrome or Edge, and tick these off. About 15 minutes.
    - no sign-in window opens;
    - the results show about 95 % road segments changed, about 0.5 % control land flagged, about 91 % surfaced in 2025;
    - the panel *How sure is this?* says **solid**;
-   - the report card is marked *made-up example report* and shows 1 not consistent and 1 to check.
+   - the report card is marked *made-up example report* and shows 1 not consistent and 2 to check.
 3. **Export / import.** *Export* saves a `.cmproj.json` file. *Delete* the project (press twice). *Import project* with the
    file: the project comes back.
 4. **Sign-in.** *Sign in with Google*, enter your Cloud project registered for Earth Engine. The sidebar shows
